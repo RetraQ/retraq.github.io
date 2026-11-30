@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<link rel="stylesheet" href="../../node_modules/katex/dist/katex.min.css">
+<script src="../../node_modules/katex/dist/katex.min.js"></script>
+<style>
+html,body{margin:0;background:#fff}
+#stage{position:relative;width:1920px;height:1080px;overflow:hidden;background:#fff;font-family:Inter,sans-serif;color:#22262A;-webkit-font-smoothing:antialiased}
+#wrap{position:absolute;inset:0}
+#wrap svg{position:absolute;left:0;top:0}
+.lab{position:absolute;white-space:nowrap;line-height:1.25}
+.katex{font-size:1.06em}
+.chap{position:absolute;left:120px;top:70px;font-size:23px;font-weight:600;letter-spacing:.09em;text-transform:uppercase;color:#6B7480}
+.chap b{color:#1F8A70;font-weight:700;margin-right:12px}
+.title{position:absolute;left:120px;top:106px;font-size:54px;font-weight:700;letter-spacing:-.015em;color:#22262A}
+.cap{position:absolute;left:50%;top:888px;transform:translateX(-50%);width:1600px;text-align:center;font-size:33px;line-height:1.42;color:#2E3338}
+.box{position:absolute;border-radius:18px;box-sizing:border-box}
+.badge{display:inline-grid;place-items:center;width:42px;height:42px;border-radius:50%;color:#fff;font-size:24px;font-weight:700;margin-right:14px;vertical-align:2px}
+</style></head>
+<body><div id="stage"><div id="wrap"></div></div>
+<script>
+const C={ink:'#22262A',gray:'#6B7480',red:'#C8453A',orange:'#D9822B',blue:'#2B6CB0',green:'#1F8A70',
+         band:'#E6EAEF',line:'#3D444C',dot:'#99A3AF',soft:'#F5F7F9'};
+const NS='http://www.w3.org/2000/svg';
+const stage=document.getElementById('stage'), wrap=document.getElementById('wrap');
+let svg, layer, ov, capEl, upd;
+const clamp=(x,a=0,b=1)=>Math.max(a,Math.min(b,x));
+const ease=x=>x<.5?4*x*x*x:1-Math.pow(-2*x+2,3)/2;
+const P=(t,a,b)=>ease(clamp((t-a)/(b-a)));
+const add=(p,q,s=1)=>[p[0]+s*q[0],p[1]+s*q[1]];
+const lerp=(p,q,k)=>[p[0]+(q[0]-p[0])*k,p[1]+(q[1]-p[1])*k];
+function rng(seed){return function(){seed|=0;seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;}}
+function S(tag,attrs={},parent=layer){const e=document.createElementNS(NS,tag);for(const k in attrs)e.setAttribute(k,attrs[k]);parent.appendChild(e);return e;}
+function tex(s){return s.replace(/\$([^$]+)\$/g,(_,m)=>katex.renderToString(m,{throwOnError:true}));}
+// HTML label; x,y = anchor point; anchor c|l|r, vertical centre
+function L(html,x,y,o={}){
+  const d=document.createElement('div'); d.className='lab'; d.innerHTML=tex(html);
+  Object.assign(d.style,{left:x+'px',top:y+'px',fontSize:(o.size||32)+'px',color:o.color||C.ink,fontWeight:o.weight||400});
+  const ax=o.anchor||'c'; d.style.transform=`translate(${ax==='c'?'-50%':ax==='r'?'-100%':'0'},-50%)`;
+  if(o.style) Object.assign(d.style,o.style);
+  d.style.opacity=0; ov.appendChild(d); return d;
+}
+const op=(e,v)=>{ e.style.opacity=v; };
+function Arrow(p0,p1,color,o={}){
+  const w=o.w||5, hs=o.head||22;
+  const g=S('g',{opacity:0},o.parent||layer);
+  const line=S('line',{x1:p0[0],y1:p0[1],x2:p0[0],y2:p0[1],stroke:color,'stroke-width':w,'stroke-linecap':o.dash?'butt':'round'},g);
+  if(o.dash) line.setAttribute('stroke-dasharray',o.dash);
+  const head=o.nohead?null:S('path',{d:'',fill:color},g);
+  const dx=p1[0]-p0[0], dy=p1[1]-p0[1], len=Math.hypot(dx,dy), ux=dx/len, uy=dy/len;
+  return {g,p0,p1,set(k,alpha=1){
+    k=clamp(k); g.setAttribute('opacity',k>0.001?alpha:0);
+    const L=len*k, x=p0[0]+ux*L, y=p0[1]+uy*L;
+    if(!head){ line.setAttribute('x2',x); line.setAttribute('y2',y); return; }
+    const hb=Math.min(hs,L), bx=x-ux*hb, by=y-uy*hb, hw=hb*0.46;
+    line.setAttribute('x2',x-ux*hb*0.7); line.setAttribute('y2',y-uy*hb*0.7);
+    head.setAttribute('d',`M${x},${y} L${bx-uy*hw},${by+ux*hw} L${bx+uy*hw},${by-ux*hw} Z`);
+  }};
+}
+function Dot(p,r,fill,o={}){return S('circle',{cx:p[0],cy:p[1],r,fill,stroke:o.stroke||'none','stroke-width':o.sw||4,opacity:0},o.parent||layer);}
+function Hollow(p,color,r=11){return Dot(p,r,'#fff',{stroke:color,sw:4.5});}
+// curved manifold: circle arc around (cx,cy), angles th0<th1 (screen coords, y down)
+function Arc(cx,cy,R,th0,th1,o={}){
+  const pt=th=>[cx+R*Math.cos(th),cy+R*Math.sin(th)];
+  const a=pt(th0), b=pt(th1), d=`M${a[0]},${a[1]} A${R},${R} 0 0 1 ${b[0]},${b[1]}`;
+  const g=S('g',{});
+  const band=S('path',{d,fill:'none',stroke:C.band,'stroke-width':o.band||50,'stroke-linecap':'round',opacity:0},g);
+  const line=S('path',{d,fill:'none',stroke:C.line,'stroke-width':3.5,pathLength:1,'stroke-dasharray':'1 1','stroke-dashoffset':1},g);
+  const r=rng(o.seed||7), dots=[];
+  for(let i=0;i<(o.n||70);i++){const th=th0+(th1-th0)*r(), off=(r()*2-1)*17; const p=[cx+(R+off)*Math.cos(th),cy+(R+off)*Math.sin(th)]; dots.push({p,c:Dot(p,4.2,C.dot,{parent:g})});}
+  return {g,pt,dots,C:[cx,cy],R,
+    tan:th=>[-Math.sin(th),Math.cos(th)], nor:th=>[Math.cos(th),Math.sin(th)],
+    proj:p=>{const v=[p[0]-cx,p[1]-cy],n=Math.hypot(v[0],v[1]);return [cx+R*v[0]/n,cy+R*v[1]/n];},
+    set(k){band.setAttribute('opacity',clamp(k*1.4)); line.setAttribute('stroke-dashoffset',1-k);
+      dots.forEach((d,i)=>d.c.setAttribute('opacity',clamp(k*2-0.6-(i%10)*0.03)));}};
+}
+function Flat(x0,x1,y,o={}){
+  const g=S('g',{});
+  const band=S('line',{x1:x0,y1:y,x2:x1,y2:y,stroke:C.band,'stroke-width':50,'stroke-linecap':'round',opacity:0},g);
+  const line=S('line',{x1:x0,y1:y,x2:x1,y2:y,stroke:C.line,'stroke-width':3.5,pathLength:1,'stroke-dasharray':'1 1','stroke-dashoffset':1},g);
+  const r=rng(o.seed||3), dots=[];
+  for(let i=0;i<(o.n||60);i++){const p=[x0+(x1-x0)*r(),y+(r()*2-1)*17]; dots.push({p,c:Dot(p,4.2,C.dot,{parent:g})});}
+  return {g,set(k){band.setAttribute('opacity',clamp(k*1.4)); line.setAttribute('stroke-dashoffset',1-k); dots.forEach((d,i)=>d.c.setAttribute('opacity',clamp(k*2-0.6-(i%10)*0.03)));}};
+}
+function Blob(p,rx,ry){ // high predicted value region
+  const g=S('g',{opacity:0});
+  [[1,.16],[.68,.24],[.38,.42]].forEach(([s,a])=>S('ellipse',{cx:p[0],cy:p[1],rx:rx*s,ry:ry*s,fill:C.orange,opacity:a},g));
+  return g;
+}
+function Box(x,y,w,h,html,o={}){ // centred HTML box
+  const d=document.createElement('div'); d.className='box';
+  Object.assign(d.style,{left:(x-w/2)+'px',top:(y-h/2)+'px',width:w+'px',height:h+'px',background:o.bg||'#EEF4FB',border:`3px ${o.dash?'dashed':'solid'} ${o.border||C.blue}`,
+    display:'flex',flexDirection:'column',alignItems:o.align||'center',justifyContent:'center',padding:'0 28px',textAlign:o.align==='flex-start'?'left':'center',opacity:0});
+  d.innerHTML=tex(html); ov.appendChild(d); return d;
+}
+const badge=(n,c)=>`<span class="badge" style="background:${c}">${n}</span>`;
+
+/* ---------------- scenes ---------------- */
+const CH=['The problem','The ideal update','Geometry from the flow','RetraQ'];
+const SC=[];
+
+// 0. title card
+SC.push({dur:2.6, build(){
+  const a=L('RetraQ',960,430,{size:150,weight:800,color:C.green,style:{letterSpacing:'-.03em'}});
+  const b=L('<b>Retra</b>ction-based <b>Q</b>-guidance',960,560,{size:44,color:C.ink});
+  const c=L('Manifold-constrained critic guidance for flow policies',960,630,{size:32,color:C.gray});
+  const d=L('Method overview',960,760,{size:24,color:C.gray,weight:600,style:{letterSpacing:'.12em',textTransform:'uppercase'}});
+  return t=>{op(a,P(t,0,.6));op(b,P(t,.25,.85));op(c,P(t,.4,1));op(d,P(t,.6,1.2));};
+}});
+
+// 1. pipeline
+SC.push({ch:0,title:'Improving a pretrained flow policy',dur:8.5,
+ cap:'A flow policy pretrained by behavior cloning turns noise into action chunks. A learned critic $Q(s,a)$ can steer these actions toward higher predicted return.',
+ build(){
+  const r=rng(11), nd=[]; for(let i=0;i<16;i++){nd.push(Dot([300+r()*120,500+r()*120],5.5,C.dot));}
+  const nl=L('noise $z$',360,665,{size:30,color:C.gray});
+  const a1=Arrow([450,560],[598,560],C.gray,{w:4,head:18});
+  const box=Box(800,560,360,140,'<div style="font-size:36px;font-weight:700;color:#2B6CB0">Flow policy $\\pi_\\theta$</div><div style="font-size:24px;color:#6B7480;margin-top:6px">behavior-cloned</div>');
+  const a2=Arrow([1002,560],[1128,560],C.gray,{w:4,head:18});
+  const pa=Dot([1160,560],13,C.ink), la=L('action $a$',1160,640,{size:30});
+  const cr=Arrow([1182,560],[1560,560],C.red,{w:5.5,head:24});
+  const lc=L('critic guidance',1370,505,{size:30,color:C.red,weight:600}), lq=L('$Q(s,a)$',1370,612,{size:32,color:C.red});
+  const pp=Hollow([1590,560],C.green,15), lp=L('refined action $a^{+}$',1600,640,{size:30,color:C.green});
+  const goal=L('Goal: higher task return',960,775,{size:34,color:C.ink,weight:600});
+  return t=>{
+    nd.forEach((d,i)=>op(d,P(t,.3+i*.03,.9+i*.03))); op(nl,P(t,.6,1.1));
+    a1.set(P(t,1.0,1.6)); op(box,P(t,1.2,1.9)); a2.set(P(t,2.0,2.6)); op(pa,P(t,2.4,2.8)); op(la,P(t,2.5,3.0));
+    cr.set(P(t,3.2,4.6)); op(lc,P(t,3.4,4.0)); op(lq,P(t,3.6,4.2)); op(pp,P(t,4.4,4.8)); op(lp,P(t,4.6,5.1)); op(goal,P(t,5.4,6.0));
+  };
+}});
+
+// 2. raw gradient leaves the data
+SC.push({ch:0,title:'Raw critic gradients can leave the data',dur:9.5,
+ cap:'The critic is fit only on behavior data. Following its raw action gradient can carry an action off the data support, where a high predicted value may just be extrapolation error.',
+ build(){
+  const M=Arc(960,1350,780,-2.37,-0.77,{seed:5}); const th=-1.95, a=M.pt(th);
+  const blob=Blob([1250,370],230,120);
+  const lb=L('high predicted $Q$',1250,232,{size:32,color:C.orange,weight:600});
+  const end=[1228,385], ar=Arrow(a,end,C.red,{w:5.5,head:24}), he=Hollow(end,C.red,12);
+  const lr=L('raw ascent $\\;a+\\eta\\,\\nabla_a Q$',800,420,{size:30,color:C.red,anchor:'r'});
+  const ls=L('little data support',1395,460,{size:28,color:C.gray,anchor:'l'});
+  const pa=Dot(a,13,C.ink), la=L('$a$',a[0],a[1]+48,{size:34});
+  const ld=L('behavior data',1565,770,{size:28,color:'#7D8794',anchor:'l'});
+  return t=>{
+    M.set(P(t,.2,1.4)); op(ld,P(t,.9,1.4)); op(pa,P(t,1.2,1.5)); op(la,P(t,1.2,1.6));
+    op(blob,P(t,1.6,2.4)); op(lb,P(t,1.8,2.4));
+    ar.set(P(t,2.6,4.4)); op(lr,P(t,3.2,3.8)); op(he,P(t,4.3,4.6)); op(ls,P(t,4.7,5.3));
+  };
+}});
+
+// 3. non-identifiable normal gradient
+SC.push({ch:0,title:'Accurate values, undetermined normal gradients',dur:9.5,
+ cap:'Critic values on the behavior manifold fix the tangent part of the gradient, but not the normal part: two critics that agree on all the data can point in opposite directions off it.',
+ build(){
+  const M=Arc(960,1350,780,-2.37,-0.77,{seed:5}); const th=-1.95, a=M.pt(th), T=M.tan(th), N=M.nor(th);
+  const tip=add(a,T,310), g1=add(tip,N,185), g2=add(tip,N,-185);
+  const A1=Arrow(a,g1,C.red,{w:5.5,head:24}), A2=Arrow(a,g2,C.red,{w:5,head:22,dash:'14 10'});
+  const At=Arrow(a,tip,C.blue,{w:6,head:24});
+  const n1=Arrow(tip,g1,C.orange,{w:4,nohead:true,dash:'9 8'}), n2=Arrow(tip,g2,C.orange,{w:4,nohead:true,dash:'9 8'});
+  const l1=L('$\\nabla_a Q_1$',g1[0]-18,g1[1]-20,{size:34,color:C.red,anchor:'r'});
+  const l2=L('$\\nabla_a Q_2$',g2[0]+22,g2[1]+14,{size:34,color:C.red,anchor:'l'});
+  const lt=L('tangent part: same for both',tip[0]+34,tip[1]-6,{size:28,color:C.blue,weight:600,anchor:'l'});
+  const ln=L('normal parts: not fixed by data',g1[0]+30,g1[1]+46,{size:28,color:C.orange,weight:600,anchor:'l'});
+  const pa=Dot(a,13,C.ink), la=L('$a$',a[0]-6,a[1]+48,{size:34});
+  const f1=L('$Q_1 = Q_2\\;$ on $\\;\\mathcal M$',1600,330,{size:34});
+  const f2=L('$P_T\\nabla Q_1 = P_T\\nabla Q_2$',1600,400,{size:34,color:C.blue});
+  const f3=L('$P_N\\nabla Q_1 \\neq P_N\\nabla Q_2$',1600,470,{size:34,color:C.orange});
+  return t=>{
+    M.set(P(t,0,.6)); op(pa,P(t,0,.6)); op(la,P(t,0,.6));
+    A1.set(P(t,.5,1.5)); op(l1,P(t,1.0,1.5));
+    At.set(P(t,1.9,2.8)); n1.set(P(t,2.2,2.9)); op(lt,P(t,2.6,3.2));
+    A2.set(P(t,3.5,4.5)); n2.set(P(t,3.8,4.5)); op(l2,P(t,4.2,4.7)); op(ln,P(t,4.6,5.2));
+    op(f1,P(t,5.4,5.9)); op(f2,P(t,5.8,6.3)); op(f3,P(t,6.2,6.7));
+  };
+}});
+
+// 4. ideal Riemannian update
+SC.push({ch:1,title:'Ideal update: filter, then retract',dur:10.5,
+ cap:'With a known manifold, the ideal update keeps only the tangent part of the gradient and then retracts the endpoint, because even a tangent step leaves a curved manifold.',
+ build(){
+  const M=Arc(960,1350,780,-2.37,-0.77,{seed:9}); const th=-2.0, a=M.pt(th), T=M.tan(th), N=M.nor(th);
+  const q=add(a,T,420), g=add(q,N,230), ap=M.proj(q);
+  const Ag=Arrow(a,g,C.red,{w:5.5,head:24}); const lg=L('$\\mathbf g=\\nabla_a Q$',g[0]-16,g[1]-24,{size:32,color:C.red,anchor:'r'});
+  const dr=Arrow(g,q,C.gray,{w:3,nohead:true,dash:'8 8'});
+  const At=Arrow(a,q,C.blue,{w:6,head:24}); const hq=Hollow(q,C.blue,12);
+  const lf=L(badge(1,C.blue)+'filter: $\\;\\eta\\,P_T\\,\\mathbf g$',q[0]+36,q[1]-30,{size:30,color:C.blue,weight:600,anchor:'l'});
+  const Ar=Arrow(q,ap,C.green,{w:5.5,head:20}); const pp=Dot(ap,12,C.green);
+  const lr=L(badge(2,C.green)+'retract: $\\;\\Pi$',q[0]+36,q[1]+52,{size:30,color:C.green,weight:600,anchor:'l'});
+  const lp=L('$a^{+}$',ap[0]+8,ap[1]+52,{size:34,color:C.green});
+  const pa=Dot(a,13,C.ink), la=L('$a$',a[0],a[1]+48,{size:34});
+  const f=L('$a^{+} = \\Pi\\big(a + \\eta\\,P_T\\,\\mathbf g\\big)$',1530,330,{size:42});
+  const f2=L('higher value, back on the manifold',1530,405,{size:28,color:C.green,weight:600});
+  return t=>{
+    M.set(P(t,0,.6)); op(pa,P(t,0,.6)); op(la,P(t,0,.6));
+    Ag.set(P(t,.5,1.6)); op(lg,P(t,1.0,1.6));
+    dr.set(P(t,2.0,2.7)); At.set(P(t,2.3,3.4)); op(hq,P(t,3.3,3.6)); op(lf,P(t,3.0,3.6));
+    Ar.set(P(t,4.6,5.5)); op(pp,P(t,5.4,5.7)); op(lr,P(t,4.9,5.5)); op(lp,P(t,5.5,6.0));
+    op(f,P(t,6.4,7.0)); op(f2,P(t,7.0,7.6));
+  };
+}});
+
+// 5. flow encodes geometry
+SC.push({ch:2,title:'The flow already encodes the geometry',dur:9.8,
+ cap:'On a robot, the manifold is only implicit in the data. But the pretrained flow has already learned it: one velocity evaluation of the frozen flow defines a denoising map $R$.',
+ build(){
+  // phase A
+  const r=rng(21), sc=[]; for(let i=0;i<46;i++){const th=-2.25+1.36*r(); const R=520+(r()*2-1)*20; sc.push(Dot([560+R*Math.cos(th),1060+R*Math.sin(th)],5,C.dot));}
+  const lo=L('observed action chunks',560,650,{size:28,color:'#7D8794'});
+  const aA=Arrow([900,520],[1080,520],C.gray,{w:4,head:18});
+  const q1=L('tangent projector $\\;P_T\\;$ ?',1140,460,{size:34,color:C.blue,anchor:'l'});
+  const q2=L('retraction $\\;\\Pi\\;$ ?',1140,580,{size:34,color:C.green,anchor:'l'});
+  // phase B
+  const y=[430,500], dy=Dot(y,13,C.ink), ly=L('$y$',430,560,{size:34}), ly2=L('action-space input',430,605,{size:26,color:C.gray});
+  const b1=Arrow([460,500],[690,500],C.gray,{w:4,head:18});
+  const box=Box(960,500,500,150,'<div style="font-size:34px;font-weight:700;color:#2B6CB0">frozen flow $\\,v_{\\bar\\theta}$</div><div style="font-size:26px;color:#6B7480;margin-top:6px">denoising map $R$</div>',{dash:true});
+  const b2=Arrow([1230,500],[1460,500],C.green,{w:5,head:20});
+  const dr=Dot([1490,500],13,C.green), lr=L('$R(y)$',1490,560,{size:34,color:C.green}), lr2=L('clean-action estimate',1490,605,{size:26,color:C.green});
+  const f=L('$R(s,y) \\;=\\; t_g\\,y \\;+\\; (1-t_g)\\,v_{\\bar\\theta}\\big(s,\\;t_g\\,y,\\;t_g\\big)$',960,725,{size:42});
+  const f2=L('one velocity evaluation, guidance level $t_g = 0.9$',960,795,{size:27,color:C.gray});
+  return t=>{
+    const outA=1-P(t,4.0,4.6);
+    sc.forEach((d,i)=>op(d,P(t,.2+i*.012,.8+i*.012)*outA)); op(lo,P(t,.7,1.2)*outA);
+    aA.set(P(t,1.3,1.9),outA); op(q1,P(t,1.7,2.3)*outA); op(q2,P(t,2.1,2.7)*outA);
+    op(dy,P(t,4.6,5.0)); op(ly,P(t,4.6,5.0)); op(ly2,P(t,4.7,5.1)); b1.set(P(t,4.9,5.4)); op(box,P(t,5.1,5.7));
+    b2.set(P(t,5.8,6.4)); op(dr,P(t,6.3,6.6)); op(lr,P(t,6.3,6.7)); op(lr2,P(t,6.4,6.8));
+    op(f,P(t,7.0,7.6)); op(f2,P(t,7.4,8.0));
+  };
+}});
+
+// 6. denoising ~ retraction
+SC.push({ch:2,title:'Denoising approximates a retraction',dur:9.5,
+ cap:'For an ideal flow, $R(y)$ is the posterior mean of the clean action. At small noise, nearby data dominate this mean, so $R$ pulls $y$ back toward the manifold.',
+ build(){
+  const M=Arc(960,1350,780,-2.37,-0.77,{seed:13,n:110}); const y=[1060,380], ap=M.proj(y);
+  const rdot=[ap[0]-1,ap[1]+7];
+  const w=M.dots.map(d=>{const dd=Math.hypot(d.p[0]-y[0],d.p[1]-y[1]);return dd;}); const dmin=Math.min(...w);
+  const W=w.map(d=>Math.exp(-(d*d-dmin*dmin)/(2*62*62)));
+  const lines=M.dots.map((d,i)=>W[i]>0.08?S('line',{x1:y[0],y1:y[1],x2:d.p[0],y2:d.p[1],stroke:'#5C7FA6','stroke-width':1.6,opacity:0}):null);
+  const dy=Dot(y,13,C.ink), ly=L('$y$',y[0]+36,y[1]-4,{size:36,anchor:'l'});
+  const ln=L('nearby clean actions carry most weight',690,470,{size:28,color:'#4F6F94',weight:600,anchor:'c'});
+  const Ar=Arrow(y,rdot,C.green,{w:5.5,head:22}); const pr=Dot(rdot,12,C.green);
+  const lr=L('$R^{\\mathrm{opt}}(y)$',rdot[0]+70,rdot[1]+56,{size:34,color:C.green});
+  const f=L('$R^{\\mathrm{opt}}(y) = \\mathbb E\\big[A \\mid A+\\sigma Z = y\\big] \\approx \\Pi(y)$',1450,300,{size:38});
+  const f2=L('ideal flow, small noise $\\sigma=(1-t_g)/t_g$',1450,365,{size:26,color:C.gray});
+  return t=>{
+    M.set(P(t,0,.6)); op(dy,P(t,.6,1.0)); op(ly,P(t,.6,1.0));
+    const k=P(t,1.3,2.6);
+    M.dots.forEach((d,i)=>{const s=W[i]*k; d.c.setAttribute('r',4.2+5*s); d.c.setAttribute('fill',s>0.05?'#4F6F94':C.dot); if(lines[i]) lines[i].setAttribute('opacity',0.55*W[i]*k*(1-P(t,4.6,5.4)));});
+    op(ln,P(t,1.8,2.4));
+    Ar.set(P(t,3.0,4.1)); op(pr,P(t,4.0,4.3)); op(lr,P(t,4.1,4.6));
+    op(f,P(t,5.0,5.6)); op(f2,P(t,5.4,6.0));
+  };
+}});
+
+// 7. Jacobian filters the direction
+SC.push({ch:2,title:'Its Jacobian filters the direction',dur:9.5,
+ cap:'Perturb an on-manifold action: denoising keeps the tangent change and removes the normal one. So the Jacobian $J_R$ of the same map acts as a tangent filter.',
+ build(){
+  const yl=650, M=Flat(240,1680,yl,{seed:17}); const a=[540,yl], p=[1080,400], q=[1080,yl];
+  const Ap=Arrow(a,p,C.red,{w:5.5,head:24}), hp=Hollow(p,C.red,12), lp=L('$a+\\varepsilon\\delta$',p[0]+30,p[1]-10,{size:34,color:C.red,anchor:'l'});
+  const Ad=Arrow(p,[q[0],q[1]-14],C.green,{w:5.5,head:22});
+  const ld=L('denoise: normal change removed',p[0]+30,525,{size:28,color:C.green,weight:600,anchor:'l'});
+  const At=Arrow(a,[q[0]-16,q[1]],C.blue,{w:6,head:24});
+  const lt=L('tangent change kept',810,yl+56,{size:28,color:C.blue,weight:600});
+  const pq=Dot(q,12,C.green), lq=L('$R(a+\\varepsilon\\delta)$',q[0]+20,yl+56,{size:32,color:C.green,anchor:'l'});
+  const pa=Dot(a,13,C.ink), la=L('$a$',a[0],a[1]+56,{size:34});
+  const f=L('$J_R(a)\\,\\delta \\;\\approx\\; P_T(a)\\,\\delta$',1540,320,{size:46,color:C.ink});
+  const f2=L('$J_R=\\partial_a R$, ideal flow, $a$ on the manifold',1540,392,{size:26,color:C.gray});
+  return t=>{
+    M.set(P(t,0,.6)); op(pa,P(t,0,.6)); op(la,P(t,0,.6));
+    Ap.set(P(t,.6,1.8)); op(hp,P(t,1.7,2.0)); op(lp,P(t,1.6,2.1));
+    Ad.set(P(t,2.6,3.6)); op(ld,P(t,3.0,3.6)); op(pq,P(t,3.5,3.8)); op(lq,P(t,3.6,4.1));
+    At.set(P(t,4.3,5.3)); op(lt,P(t,4.8,5.4));
+    op(f,P(t,5.8,6.4)); op(f2,P(t,6.2,6.8));
+  };
+}});
+
+// 8. RetraQ: three steps
+SC.push({ch:3,title:'RetraQ: filter, step, retract',dur:11.5,
+ cap:'RetraQ replaces the ideal $P_T$ and $\\Pi$ with $J_R$ and $R$ from the frozen flow: one critic gradient, one Jacobian–vector product and one forward pass. No manifold model, no backprop through sampling.',
+ build(){
+  const M=Arc(610,1260,620,-2.33,-0.81,{seed:23}); const th=-2.05, a=M.pt(th), T=M.tan(th), N=M.nor(th);
+  const g=add(add(a,T,340),N,200), q=add(add(a,T,300),N,22), ap=[M.proj(q)[0],M.proj(q)[1]+4];
+  const Ag=Arrow(a,g,C.red,{w:5.5,head:24}), lg=L('$\\mathbf g$',g[0]-14,g[1]-26,{size:36,color:C.red,anchor:'r'});
+  const dr=Arrow(g,q,C.gray,{w:3,nohead:true,dash:'8 8'});
+  const Af=Arrow(a,q,C.blue,{w:6,head:24}), hq=Hollow(q,C.blue,12), lf=L('$\\eta\\,\\tilde{\\mathbf g}$',q[0]+26,q[1]-30,{size:34,color:C.blue,anchor:'l'});
+  const Ar=Arrow(q,ap,C.green,{w:5.5,head:20}), pp=Dot(ap,12,C.green), lr=L('$R$',q[0]+26,q[1]+46,{size:34,color:C.green,anchor:'l'});
+  const lp=L('$a^{+}$',ap[0]+22,ap[1]+50,{size:34,color:C.green,anchor:'l'});
+  const pa=Dot(a,13,C.ink), la=L('$a$',a[0],a[1]+50,{size:34});
+  const X=1060;
+  const r1a=L(badge(1,C.ink)+'critic gradient',X,330,{size:30,weight:700,anchor:'l'}), r1b=L('$\\mathbf g = \\nabla_a Q(s,a)$',X+56,388,{size:38,anchor:'l'});
+  const r2a=L(badge(2,C.blue)+'filter <span style="font-weight:500;color:#6B7480">· one JVP</span>',X,490,{size:30,weight:700,color:C.blue,anchor:'l'}), r2b=L('$\\tilde{\\mathbf g} = J_R(s,a)\\,\\mathbf g$',X+56,548,{size:38,anchor:'l'});
+  const r3a=L(badge(3,C.green)+'step &amp; retract',X,650,{size:30,weight:700,color:C.green,anchor:'l'}), r3b=L('$a^{+} = R\\big(s,\\;a + \\eta\\,\\tilde{\\mathbf g}\\big)$',X+56,708,{size:38,anchor:'l'});
+  const pan=document.createElement('div'); pan.className='box'; Object.assign(pan.style,{left:(X-34)+'px',top:'270px',width:'740px',height:'500px',background:C.soft,border:'0',opacity:0}); ov.insertBefore(pan,ov.firstChild);
+  return t=>{
+    M.set(P(t,0,.6)); op(pa,P(t,0,.6)); op(la,P(t,0,.6)); op(pan,P(t,0,.6));
+    Ag.set(P(t,.6,1.6)); op(lg,P(t,1.1,1.6)); op(r1a,P(t,.8,1.3)); op(r1b,P(t,1.1,1.6));
+    dr.set(P(t,2.4,3.1)); Af.set(P(t,2.7,3.8)); op(hq,P(t,3.7,4.0)); op(lf,P(t,3.4,3.9)); op(r2a,P(t,2.6,3.1)); op(r2b,P(t,2.9,3.4));
+    Ar.set(P(t,4.8,5.6)); op(pp,P(t,5.5,5.8)); op(lr,P(t,5.0,5.5)); op(lp,P(t,5.6,6.1)); op(r3a,P(t,4.6,5.1)); op(r3b,P(t,4.9,5.4));
+  };
+}});
+
+// 9. three uses
+SC.push({ch:3,title:'One update, three uses',dur:8,
+ cap:'The refined action is executed at test time, or used as a stop-gradient flow-matching target for offline distillation and offline-to-online RL.',
+ build(){
+  const o=[560,540]; const pa=Dot(o,15,C.green); const lo=L('refined action $a^{+}$',o[0]-36,o[1],{size:32,color:C.green,weight:600,anchor:'r'});
+  const ys=[350,540,730], X=1000, items=[
+    ['Test-time guidance','execute $a^{+}$; the policy stays frozen'],
+    ['Offline distillation','fit the actor to $\\mathrm{sg}(a^{+})$ with flow matching'],
+    ['Offline-to-online RL','refine replayed chunks with the online critic'] ];
+  const arr=[], bx=[];
+  ys.forEach((y,i)=>{ arr.push(Arrow([o[0]+30,o[1]+(y-o[1])*0.08],[X-22,y],C.green,{w:4.5,head:20}));
+    bx.push(Box(X+370,y,740,140,`<div style="font-size:32px;font-weight:700;color:#22262A">${items[i][0]}</div><div style="font-size:27px;color:#6B7480;margin-top:6px">${items[i][1]}</div>`,{bg:'#EEF7F3',border:'#BFE0D3',align:'flex-start'})); });
+  return t=>{
+    op(pa,P(t,0,.5)); op(lo,P(t,.2,.7));
+    ys.forEach((y,i)=>{arr[i].set(P(t,.9+i*.9,1.6+i*.9)); op(bx[i],P(t,1.3+i*.9,1.9+i*.9));});
+  };
+}});
+
+// 10. end card
+SC.push({dur:3.6, build(){
+  const a=L('RetraQ',960,400,{size:120,weight:800,color:C.green,style:{letterSpacing:'-.03em'}});
+  const b=L('Real-robot plug insertion with a $\\pi_{0.5}$ policy',960,530,{size:36,color:C.ink});
+  const c=L('<b>55.0% → 76.7%</b> with test-time guidance &nbsp;·&nbsp; <b>100%</b> after 1 h of online RL',960,600,{size:36,color:C.ink});
+  const d=L('arXiv:2611.32148',960,720,{size:28,color:C.gray,weight:600,style:{letterSpacing:'.04em'}});
+  return t=>{op(a,P(t,0,.6));op(b,P(t,.3,.9));op(c,P(t,.5,1.1));op(d,P(t,.8,1.4));};
+}});
+
+/* ---------------- engine ---------------- */
+let cur=-1, hdr=[];
+function setScene(i){
+  wrap.innerHTML=''; cur=i; const sc=SC[i];
+  svg=document.createElementNS(NS,'svg'); svg.setAttribute('width',1920); svg.setAttribute('height',1080); svg.setAttribute('viewBox','0 0 1920 1080'); wrap.appendChild(svg);
+  layer=S('g',{},svg);
+  ov=document.createElement('div'); ov.style.cssText='position:absolute;inset:0'; wrap.appendChild(ov);
+  hdr=[]; capEl=null;
+  if(sc.title){
+    const ch=document.createElement('div'); ch.className='chap'; ch.innerHTML=`<b>${sc.ch+1} / 4</b>${CH[sc.ch]}`; wrap.appendChild(ch);
+    const ti=document.createElement('div'); ti.className='title'; ti.textContent=sc.title; wrap.appendChild(ti); hdr=[ch,ti];
+  }
+  if(sc.cap){ capEl=document.createElement('div'); capEl.className='cap'; capEl.innerHTML=tex(sc.cap); wrap.appendChild(capEl); }
+  upd=sc.build();
+  return sc.dur;
+}
+function seek(t){
+  const sc=SC[cur], k=Math.min(P(t,0,.4),1-P(t,sc.dur-.35,sc.dur));
+  wrap.style.opacity=k;
+  hdr.forEach(e=>e.style.opacity=P(t,0,.4));
+  if(capEl) capEl.style.opacity=P(t,.5,1.0);
+  upd(t);
+}
+window.SC=SC; window.setScene=setScene; window.seek=seek;
+// warm the KaTeX fonts
+const warm=document.createElement('div'); warm.style.cssText='position:absolute;left:-9999px';
+warm.innerHTML=katex.renderToString('\\mathbf g\\tilde{\\mathbf g}\\mathcal M\\mathbb E\\Pi\\pi_{0.5}\\nabla_a Q \\big( \\mathrm{sg}a^{+}x_{t}\\varepsilon\\delta\\sigma'); document.body.appendChild(warm);
+window.ready=document.fonts.ready;
+</script></body></html>
